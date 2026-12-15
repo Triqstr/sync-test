@@ -11,14 +11,13 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:var(--size)/1.3 system-ui,sans-serif}
 button,select,input{font:inherit;color:inherit}
-button,.file{min-height:40px;padding:6px 12px;border:1px solid var(--key);border-radius:6px;background:none;color:var(--key);cursor:pointer;display:inline-flex;align-items:center}
-:focus-visible,.file:focus-within{outline:3px solid var(--key);outline-offset:1px}
-.file input{position:absolute;opacity:0;width:1px;height:1px}
+button{min-height:40px;padding:6px 12px;border:1px solid var(--key);border-radius:6px;background:none;color:var(--key);cursor:pointer;display:inline-flex;align-items:center}
+:focus-visible{outline:3px solid var(--key);outline-offset:1px}
 header{position:sticky;top:0;z-index:1;background:var(--bar);border-bottom:1px solid var(--line)}
 .top{display:flex;align-items:center;gap:8px;padding:5px 10px}
 select{flex:1;min-width:0;min-height:40px;border:0;background:var(--bar);color:var(--ink);font-weight:600}
 #opts{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:6px 10px 10px;border-top:1px solid var(--line)}
-#opts label:not(.file){display:flex;align-items:center;gap:6px;min-height:40px}
+#opts label{display:flex;align-items:center;gap:6px;min-height:40px}
 #opts input[type=number]{width:5.2em;min-height:40px;padding:4px 6px;background:var(--bg);border:1px solid var(--line);border-radius:6px}
 input[type=checkbox]{width:20px;height:20px;accent-color:var(--key)}
 .note{padding:6px 10px;border-bottom:1px solid var(--line)}
@@ -39,10 +38,11 @@ h2{font-size:.86em;font-weight:600;margin:0;padding:4px 10px;background:var(--ba
 <section id="start">
   <h1>Cashdays</h1>
   <p>Daily Balances on your phone. Looking only: this page can't change your data.</p>
-  <p><label class="file">Choose your data file<input type="file" class="pick"></label></p>
+  <p><button class="choose">Choose your data file</button></p>
   <p id="msg" role="alert"></p>
   <p>Your file stays on this device. The page doesn't send it anywhere or keep a copy, so you choose it each time.</p>
 </section>
+<input type="file" id="pick" accept=".json,application/json" hidden>
 <main id="app" hidden>
   <header>
     <div class="top"><select id="acct" aria-label="Account"></select><button id="more" aria-expanded="false" aria-controls="opts">Options</button></div>
@@ -50,7 +50,7 @@ h2{font-size:.86em;font-weight:600;margin:0;padding:4px 10px;background:var(--ba
       <label>Days ahead <input type="number" id="days" min="1" max="3650" inputmode="numeric"></label>
       <label><input type="checkbox" id="past"> Show past dates</label>
       <span><button id="small" aria-label="Smaller text">A-</button> <button id="big" aria-label="Larger text">A+</button></span>
-      <label class="file">Open another file<input type="file" class="pick"></label>
+      <button class="choose">Open another file</button>
       <span id="info"></span>
     </div>
   </header>
@@ -130,7 +130,17 @@ async function open(file) {
   } catch (e) { text = null; fail(e); }
 }
 const again = () => { try { draw(); } catch (e) { fail(e); } };
-for (const p of document.querySelectorAll(".pick")) p.onchange = () => { const f = p.files[0]; p.value = ""; if (f) open(f); };
+$("pick").onchange = () => { const p = $("pick"), f = p.files[0]; p.value = ""; if (f) open(f); };
+// Chrome's file picker goes straight to the files. The plain file box is only for browsers
+// without it: on Android that one can offer the camera and photos instead.
+async function choose() {
+  if (!("showOpenFilePicker" in window)) { $("pick").click(); return; }
+  let file;
+  try { const [h] = await showOpenFilePicker({ id: "cashdays" }); file = await h.getFile(); }
+  catch (e) { if (e.name !== "AbortError") fail(new Error("Opening the file didn't work: " + e.message)); return; }
+  await open(file);
+}
+for (const b of document.querySelectorAll(".choose")) b.onclick = choose;
 $("acct").onchange = again;
 $("more").onclick = () => { const o = $("opts"); o.hidden = !o.hidden; $("more").setAttribute("aria-expanded", !o.hidden); };
 $("days").onchange = () => { const n = Math.round(Number($("days").value)); view.days = n >= 1 ? Math.min(n, 3650) : undefined; keep(); again(); };
