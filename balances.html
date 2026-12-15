@@ -41,6 +41,7 @@ nav button[aria-current]{border-top-color:var(--key);color:var(--key);font-weigh
 #range{flex:none;border:1px solid var(--line);border-radius:6px;font-weight:400}
 .in{color:var(--in)}.out,.b.out{color:var(--out)}.w{color:var(--soft);font-style:italic}
 #start{max-width:34em;margin:0 auto;padding:20px 14px}#start h1{font-size:1.5em;margin:0 0 6px}#start p{margin:8px 0}
+.link{min-height:0;padding:0;border:0;text-decoration:underline;display:inline}
 #msg{color:var(--out);font-weight:600}
 [hidden]{display:none!important}
 </style>
@@ -50,7 +51,8 @@ nav button[aria-current]{border-top-color:var(--key);color:var(--key);font-weigh
   <h1>Cashdays</h1>
   <p id="again" hidden><button id="reopen">Open my file</button></p>
   <p id="mend" hidden><button id="restore">Put back the last good copy</button></p>
-  <p><button class="choose">Choose your data file</button></p>
+  <p><button class="choose">Choose the folder with your data</button></p>
+  <p>Pick the synced folder that holds finance_config.json. You can also <button class="single link">choose a single file</button>, but syncing can break that.</p>
   <p id="msg" role="alert"></p>
   <p>Your data stays on this device. The page doesn't send it anywhere. It keeps one safety copy of your last save here in the browser, in case a save is ever cut short.</p>
 </section>
@@ -65,7 +67,7 @@ nav button[aria-current]{border-top-color:var(--key);color:var(--key);font-weigh
       <label class="forT"><input type="checkbox" id="hide"> Hide cleared</label>
       <input class="forT" type="search" id="find" placeholder="Search" aria-label="Search transactions">
       <span><button id="small" aria-label="Smaller text">A-</button> <button id="big" aria-label="Larger text">A+</button></span>
-      <button class="choose">Open another file</button>
+      <button class="choose">Choose the folder</button>
       <span id="info"></span>
     </div>
   </header>
@@ -107,7 +109,7 @@ const MONTH = ["January", "February", "March", "April", "May", "June", "July", "
 // ─── The data file ───
 // `text` is what the file held when it was last read or saved. `waiting` holds taps that
 // aren't in the file yet: key -> cleared or not.
-let handle = null, busy = false, writable = false, shown = "", tab = "B", fresh = new Set();
+let handle = null, lost = false, busy = false, writable = false, shown = "", tab = "B", fresh = new Set();
 const waiting = new Map(), top_ = { B: 0, T: 0 };
 const say = (t, bad) => { $("said").textContent = t; $("status").className = bad ? "bad" : ""; $("retry").hidden = !bad || !waiting.size; foot(); };
 const clock = () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -115,8 +117,31 @@ const foot = () => document.body.style.setProperty("--foot", document.querySelec
 const list = m => [...m].map(([key, on]) => ({ key, on }));
 const apply = (t, m) => ask({ op: "clear", text: t, today: today(), changes: list(m) });
 const good = t => { try { ask({ op: "accounts", text: t, today: today() }); return true; } catch (e) { return false; } };
-const read = async () => (await handle.getFile()).text();
-const write = async t => { const w = await handle.createWritable(); await w.write(t); await w.close(); };
+// `handle` is the folder (or a single file). Syncthing replaces the file instead of changing it,
+// so a file opened earlier can stop existing: in a folder it is looked up by name every time.
+const NAME = "finance_config.json", pause = ms => new Promise(ok => setTimeout(ok, ms));
+const locate = async h => h.kind === "directory" ? h.getFileHandle(NAME) : h;
+// For the moment while it is being replaced there is no file, so try a few times.
+async function steady(h, fn) {
+  for (let n = 0; ; n++) {
+    try { return await fn(await locate(h)); }
+    catch (e) {
+      if (!["NotFoundError", "NotReadableError", "InvalidStateError"].includes(e.name)) throw e;
+      if (n === 5) throw new Error(h.kind === "directory" ? "finance_config.json isn't in the folder right now"
+        : "the file was replaced by a newer one. Under Options, choose the folder instead");
+      await pause(400);
+    }
+  }
+}
+const fileOf = h => steady(h, f => f.getFile());
+const read = () => steady(handle, async f => (await f.getFile()).text());
+const write = t => steady(handle, async f => { const w = await f.createWritable(); await w.write(t); await w.close(); });
+// Syncthing keeps a second copy when both devices change the file at the same moment.
+let clash = false;
+async function clashes() {
+  clash = false;
+  if (handle && handle.kind === "directory") try { for await (const k of handle.keys()) if (k.startsWith("finance_config.sync-conflict-")) clash = true; } catch (e) {}
+}
 
 // The browser remembers which file was opened, and the last text saved.
 function box(mode, fn) {
@@ -174,8 +199,8 @@ async function look() {
   if (busy || !handle) return;
   if (waiting.size) { save(); return; }
   busy = true;
-  try { const t = await read(); if (t !== text && !waiting.size && good(t)) { text = t; accounts(); draw(); say("Updated with changes from the desktop, " + clock()); } }
-  catch (e) { say("The file can't be read: " + e.message, true); }
+  try { const t = await read(); if (lost) { lost = false; say("Found the file again, " + clock()); } if (t !== text && !waiting.size && good(t)) { text = t; await clashes(); accounts(); draw(); say("Updated with changes from the desktop, " + clock()); } }
+  catch (e) { say("Can't open the file: " + e.message + ". Trying again every few seconds.", true); lost = true; }
   finally { busy = false; }
   if (waiting.size) save();
 }
@@ -199,6 +224,7 @@ function draw() {
   const notes = [];
   if (r.reminder) notes.push(el("div", "note bill", "Bill reminder: " + r.reminder));
   if (r.low && tab === "B") notes.push(el("div", "note low", "Projected to drop below $" + money(r.threshold) + " on " + r.low));
+  if (clash) notes.push(el("div", "note low", "Syncthing kept a second copy of your data because both devices changed it at once. Look for sync-conflict in the folder."));
   for (const w of r.warnings) notes.push(el("div", "note low", w));
   const out = document.createDocumentFragment();
   if (tab === "B") balances(r, now, out); else transactions(req, id === "", out, notes);
@@ -256,6 +282,7 @@ async function open(file, h) {
     ask({ op: "accounts", text: t, today: today() });
     ask({ op: "balances", text: t, today: today(), days: 1 });
     text = t; name = file.name; handle = h || null; waiting.clear(); fresh.clear();
+    lost = false; await clashes();
     if (handle) put("file", handle).catch(() => {});
     accounts();
     $("msg").textContent = ""; $("mend").hidden = true; $("start").hidden = true; $("app").hidden = false;
@@ -272,27 +299,33 @@ $("restore").onclick = async () => {
   try {
     const h = handle, c = await got("copy");
     if (await h.requestPermission({ mode: "readwrite" }) !== "granted") return;
-    if (good(await read())) { await open(await h.getFile(), h); return; }   // fine by now
-    await write(c.text); writable = true; await open(await h.getFile(), h);
+    if (good(await read())) { await open(await fileOf(h), h); return; }   // fine by now
+    await write(c.text); writable = true; await open(await fileOf(h), h);
   } catch (e) { fail(e); }
 };
 $("pick").onchange = () => { const p = $("pick"), f = p.files[0]; p.value = ""; if (f) open(f, null); };
 // Chrome's file picker goes straight to the files. The plain file box is only for browsers
 // without it: on Android that one can offer the camera and photos instead.
-async function choose() {
+const problem = t => { if (text === null) fail(new Error(t)); else say(t, true); };
+async function choose(one) {
+  one = one || !("showDirectoryPicker" in window);
   if (waiting.size) { say("Wait until your last tap is saved.", true); return; }
   if (!("showOpenFilePicker" in window)) { $("pick").click(); return; }
   let h, f;
-  try { [h] = await showOpenFilePicker({ id: "cashdays" }); f = await h.getFile(); }
-  catch (e) { if (e.name !== "AbortError") fail(new Error("Opening the file didn't work: " + e.message)); return; }
-  writable = false; await open(f, h);
+  try {
+    if (one) [h] = await showOpenFilePicker({ id: "cashdays" });
+    else h = await showDirectoryPicker({ id: "cashdays", mode: "readwrite" });
+  } catch (e) { if (e.name !== "AbortError") problem("Opening didn't work: " + e.message); return; }
+  try { f = await fileOf(h); } catch (e) { problem("Opening didn't work: " + e.message + "."); return; }
+  writable = h.kind === "directory"; await open(f, h);
 }
-for (const b of document.querySelectorAll(".choose")) b.onclick = choose;
+for (const b of document.querySelectorAll(".choose")) b.onclick = () => choose(false);
+for (const b of document.querySelectorAll(".single")) b.onclick = () => choose(true);
 $("reopen").onclick = async () => {
   try {
     const h = await got("file");
     if (await h.requestPermission({ mode: "readwrite" }) !== "granted") { $("msg").textContent = "Chrome needs your OK to open the file."; return; }
-    writable = true; await open(await h.getFile(), h);
+    writable = true; await open(await fileOf(h), h);
   } catch (e) { fail(new Error("Opening the file didn't work: " + e.message + " Choose it again below.")); }
 };
 
@@ -313,9 +346,9 @@ addEventListener("resize", foot);
 addEventListener("beforeunload", e => { if (waiting.size) e.preventDefault(); });
 (async () => {
   let h = null; try { h = await got("file"); } catch (e) {}
-  if (!h || !h.getFile) return;
-  $("reopen").textContent = "Open " + h.name; $("again").hidden = false;
-  try { if (await h.queryPermission({ mode: "readwrite" }) === "granted") { writable = true; await open(await h.getFile(), h); } } catch (e) {}
+  if (!h || !h.kind) return;
+  $("reopen").textContent = h.kind === "directory" ? "Open my data in " + (h.name || "the folder") : "Open " + h.name; $("again").hidden = false;
+  try { if (await h.queryPermission({ mode: "readwrite" }) === "granted") { writable = true; await open(await fileOf(h), h); } } catch (e) {}
 })();
 ready.catch(() => { $("msg").textContent = "This browser can't run the Cashdays engine. Use an up-to-date Chrome."; });
 </script>
