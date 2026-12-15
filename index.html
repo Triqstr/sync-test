@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sync Test</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f6f6;--card:#fff;--ink:#182426;--soft:#546468;--line:#cfdadb;--go:#0f6670;--goink:#fff;--ok:#17693f;--bad:#a52a22;--warn:#fff0cf;--warnink:#553c00}
+@media(prefers-color-scheme:dark){:root{--bg:#14191a;--card:#1d2526;--ink:#e6eeee;--soft:#a2b3b5;--line:#364345;--go:#7fdbe3;--goink:#08282c;--ok:#82d6a4;--bad:#ff9d93;--warn:#46370f;--warnink:#ffe6a8}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:520px;margin:0 auto;padding:14px 14px 40px}
+h1{font-size:20px;margin:0 0 2px}h2{font-size:15px;margin:22px 0 6px}
+p{margin:6px 0}.soft{color:var(--soft);font-size:14px}
+textarea{width:100%;min-height:130px;padding:10px;font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;resize:vertical}
+button{min-height:46px;padding:8px 16px;font:inherit;font-weight:600;border-radius:8px;border:1px solid var(--go);background:transparent;color:var(--go)}
+button.main{background:var(--go);color:var(--goink)}
+button:focus-visible,textarea:focus-visible{outline:3px solid var(--go);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+#status{font-weight:600;margin:10px 0;overflow-wrap:anywhere}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+#bar{background:var(--warn);color:var(--warnink);border-radius:8px;padding:10px 12px;margin:12px 0}
+#bar button{color:inherit;border-color:currentColor}
+#theirs{white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow:auto;margin:6px 0;font:inherit}
+#log{list-style:none;margin:0;padding:0;font-size:14px}
+#log li{display:flex;gap:10px;padding:5px 0;border-top:1px solid var(--line)}
+#log time{color:var(--soft);white-space:nowrap}#log span{overflow-wrap:anywhere;min-width:0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body><main>
+<h1>Sync Test</h1>
+<p class="soft">Use made-up text only. This page reads and writes one file, sync-test.txt, and sends nothing over the internet.</p>
+
+<section id="pick">
+  <div class="row"><button class="main" id="pickDir">Choose the SyncTest folder</button><button id="pickFile">Choose the file instead</button></div>
+</section>
+<section id="resume" hidden>
+  <div class="row"><button class="main" id="allow">Open sync-test.txt again</button><button id="other">Choose a different place</button></div>
+</section>
+
+<div id="status" role="status">Nothing chosen yet.</div>
+
+<section id="work" hidden>
+  <div id="bar" hidden>
+    <b id="barTitle"></b>
+    <pre id="theirs"></pre>
+    <div class="row"><button id="reload">Reload</button><button id="mine">Keep mine</button></div>
+  </div>
+  <label for="box" class="soft">Text in the file</label>
+  <textarea id="box" spellcheck="false"></textarea>
+  <div class="row"><button class="main" id="save">Save</button><button id="stamp">Add the time</button><button id="check">Check now</button></div>
+</section>
+
+<h2>What happened</h2>
+<ul id="log"></ul>
+<div class="row"><button id="copy">Copy this list</button></div>
+</main>
+<script>
+"use strict";
+const NAME = "sync-test.txt", KEY = "syncTest.v1", $ = id => document.getElementById(id);
+let dir = null, file = null, seen = null, theirs = null, busy = false, lastProblem = "";
+let mem = { log: [], draft: null, seen: null };
+try { mem = Object.assign(mem, JSON.parse(localStorage.getItem(KEY) || "{}")); } catch (e) {}
+function keep() { try { localStorage.setItem(KEY, JSON.stringify(mem)); } catch (e) {} }
+const clock = () => new Date().toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
+function say(text, kind) { $("status").textContent = text; $("status").className = kind || ""; }
+function log(text) { mem.log.unshift({ t: clock(), text }); mem.log = mem.log.slice(0, 200); keep(); drawLog(); }
+function drawLog() {
+  $("log").replaceChildren(...mem.log.map(x => {
+    const li = document.createElement("li"), t = document.createElement("time"), s = document.createElement("span");
+    t.textContent = x.t; s.textContent = x.text; li.append(t, s); return li;
+  }));
+}
+function problem(doing, e) {
+  const m = doing + " didn't work: " + (e && e.name ? e.name + ". " : "") + (e && e.message || "");
+  say(m, "bad"); if (m !== lastProblem) log(m); lastProblem = m;
+}
+
+// The browser remembers which folder or file was chosen here.
+function store(mode, fn) {
+  return new Promise((ok, bad) => {
+    const r = indexedDB.open("syncTest", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("h");
+    r.onerror = () => bad(r.error);
+    r.onsuccess = () => {
+      const tx = r.result.transaction("h", mode), q = fn(tx.objectStore("h"));
+      tx.oncomplete = () => { r.result.close(); ok(q.result); };
+      tx.onerror = tx.onabort = () => { r.result.close(); bad(tx.error); };
+    };
+  });
+}
+
+const dirty = () => seen !== null && $("box").value !== seen;
+const read = async () => (await (await file.getFile()).text());
+async function write(h, text) { const w = await h.createWritable(); await w.write(text); await w.close(); }
+function setSeen(t) { seen = t; mem.seen = t; keep(); }
+function showBar(t) {
+  theirs = t; $("bar").hidden = false; $("theirs").textContent = t === "" ? "(the file is empty)" : t;
+  $("barTitle").textContent = t === "" ? "The file is now empty. Your text here is safe." : "The other device changed the file, and you have unsaved text here.";
+  say("Choose Reload or Keep mine.", "bad");
+}
+function hideBar() { theirs = null; $("bar").hidden = true; }
+function load(t) { $("box").value = t; mem.draft = null; setSeen(t); hideBar(); }
+
+async function openIt(fresh) {
+  if (dir) file = await dir.getFileHandle(NAME, { create: true });
+  const t = await read();
+  const draft = mem.draft, before = mem.seen;
+  $("pick").hidden = true; $("resume").hidden = true; $("work").hidden = false; lastProblem = "";
+  if (!fresh && draft !== null && draft !== t) {            // unsaved text from last time
+    $("box").value = draft; seen = before === null ? "" : before;
+    if (t !== seen) { showBar(t); log("Opened: the file changed while you had unsaved text"); }
+    else { say("Opened. Your unsaved text is still here.", ""); log("Opened, unsaved text kept"); }
+    return;
+  }
+  load(t);
+  const news = !fresh && before !== null && before !== t;
+  say(news ? "Opened. New text arrived while this page was closed." : "Opened.", "ok");
+  log(news ? "Opened: new text had arrived (" + t.length + " characters)" : "Opened (" + t.length + " characters)");
+  clashes();
+}
+// Syncthing keeps a second copy when both devices change a file at once.
+let clashSeen = 0;
+async function clashes() {
+  if (!dir) return;
+  try {
+    let n = 0; for await (const k of dir.keys()) if (k.includes(".sync-conflict-")) n++;
+    if (n > clashSeen) log("Syncthing made a conflict copy (" + n + " in the folder)");
+    clashSeen = n;
+  } catch (e) {}
+}
+
+async function choose(kind) {
+  try {
+    let h;
+    if (kind === "dir") h = await showDirectoryPicker({ id: "synctest", mode: "readwrite" });
+    else [h] = await showOpenFilePicker({ id: "synctest" });
+    if (kind === "file" && await h.requestPermission({ mode: "readwrite" }) !== "granted") { say("This page needs permission to change the file.", "bad"); return; }
+    dir = kind === "dir" ? h : null; file = kind === "dir" ? null : h;
+    mem.draft = null; mem.seen = null; seen = null; keep();
+    log("Chose the " + (kind === "dir" ? "folder " : "file ") + h.name);
+    try { await store("readwrite", s => s.put(h, "h")); } catch (e) { log("The browser couldn't remember this choice: " + e.name); }
+    await openIt(true);
+  } catch (e) { if (e.name !== "AbortError") problem("Opening", e); }
+}
+
+async function save(force) {
+  if (busy || !file) return; busy = true;
+  try {
+    const text = $("box").value, now = await read();
+    if (!force && now !== seen && now !== text) { showBar(now); log("Save stopped: the other device had changed the file"); return; }
+    if (force && dir && theirs) {                            // keep their version too
+      const n = "sync-test-other-" + new Date().toISOString().replace(/[:.]/g, "-") + ".txt";
+      await write(await dir.getFileHandle(n, { create: true }), theirs); log("Kept the other version as " + n);
+    }
+    say("Saving…"); mem.draft = text; keep();
+    await write(file, text);
+    if (await read() !== text) { say("The saved file doesn't match. Your text is still here. Tap Save again.", "bad"); log("DAMAGED SAVE: the file didn't match after saving"); return; }
+    setSeen(text); hideBar(); lastProblem = "";
+    if ($("box").value === text) mem.draft = null; keep();
+    say("Saved on this device and checked, " + clock() + ".", "ok"); log("Saved and checked (" + text.length + " characters)");
+  } catch (e) { problem("Saving", e); }
+  finally { busy = false; }
+}
+
+async function check(tap) {
+  if (busy || !file || $("work").hidden) return; busy = true;
+  try {
+    const t = await read();
+    if (t === seen) { if (theirs !== null) hideBar(); if (tap) say("No changes in the file.", "ok"); }
+    else if (t === $("box").value) load(t);
+    else if (dirty() || t === "") { if (theirs !== t) { showBar(t); log(t === "" ? "The file became empty" : "New text arrived while you had unsaved text"); } }
+    else { load(t); say("New text arrived, " + clock() + ".", "ok"); log("New text arrived (" + t.length + " characters)"); }
+    await clashes();
+  } catch (e) { problem("Reading", e); }
+  finally { busy = false; }
+}
+
+$("pickDir").onclick = () => choose("dir");
+$("pickFile").onclick = () => choose("file");
+$("other").onclick = () => { $("resume").hidden = true; $("pick").hidden = false; };
+$("allow").onclick = async () => {
+  try {
+    if (await (dir || file).requestPermission({ mode: "readwrite" }) === "granted") await openIt(false);
+    else say("This page needs permission to open the file.", "bad");
+  } catch (e) { problem("Opening", e); }
+};
+$("save").onclick = () => save(false);
+$("mine").onclick = () => save(true);
+$("reload").onclick = () => { const t = theirs; load(t); say("Loaded the other version.", "ok"); log("Reloaded the other version"); };
+$("check").onclick = () => check(true);
+$("stamp").onclick = () => { const b = $("box"); b.value += (b.value && !b.value.endsWith("\n") ? "\n" : "") + "Phone, " + clock() + "\n"; b.oninput(); };
+$("box").oninput = () => { mem.draft = dirty() ? $("box").value : null; keep(); if (theirs === null) say(dirty() ? "Not saved yet." : "No unsaved text."); };
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText("Sync Test log\n" + navigator.userAgent + "\n" + mem.log.map(x => x.t + "  " + x.text).join("\n")); $("copy").textContent = "Copied"; setTimeout(() => $("copy").textContent = "Copy this list", 2000); }
+  catch (e) { problem("Copying", e); }
+};
+setInterval(() => { if (!document.hidden) check(false); }, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) check(false); });
+
+(async () => {
+  drawLog();
+  if (!("showDirectoryPicker" in window)) $("pickDir").hidden = true;
+  if (!("showOpenFilePicker" in window)) {
+    $("pick").hidden = true;
+    say("This browser can't open files directly. Use an up-to-date Chrome, at the https address of this page.", "bad"); return;
+  }
+  let h = null; try { h = await store("readonly", s => s.get("h")); } catch (e) {}
+  if (!h) return;
+  if (h.kind === "directory") dir = h; else file = h;
+  $("pick").hidden = true;
+  try {
+    if (await h.queryPermission({ mode: "readwrite" }) === "granted") { log("Reopened without asking"); await openIt(false); return; }
+  } catch (e) { problem("Reopening", e); }
+  $("resume").hidden = false; say("Tap the button to open the file. Chrome may ask for permission.");
+})();
+</script>
+</body></html>
