@@ -136,7 +136,7 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
     </div>
     <label>Account <select id="rAcct"></select></label>
     <details><summary>Start and end dates<span data-box="skips">, skipped dates</span></summary>
-      <p>Leave From and To empty if it always applies.</p>
+      <p id="rOver2"></p>
       <label>From <input type="date" id="rFrom"></label>
       <label>To <input type="date" id="rTo"></label>
       <div data-box="skips"><label>Skip <input type="date" id="rSkip"></label>
@@ -495,6 +495,9 @@ function ruleForm(bill, o) {
   $("rMonth").value = i.month || new Date().getMonth() + 1; $("rStartMonth").value = i.start_month || new Date().getMonth() + 1; $("rDay2").value = i.day || day;
   $("rStart").value = i.start_date || today(); $("rBirth").value = i.birth_day || 1; $("rFixed").checked = !!i.payment_day_override; $("rOver").value = i.payment_day_override || 3;
   $("rFrom").value = i.from_date || ""; $("rTo").value = i.to_date || ""; $("rSkip").value = ""; skips = [...(i.skip_dates || [])];
+  const over = !!i.to_date && i.to_date <= today();
+  $("rform").querySelector("details").open = over;
+  $("rOver2").textContent = over ? "This " + (i.to_date < today() ? "ended " : "ends ") + long(i.to_date) + ". To use it again, clear the To date." : "Leave From and To empty if it always applies.";
   $("rMsg").textContent = ""; $("rDelete").hidden = !o; ask2(null); boxes();
   $("rform").showModal(); $("rform").scrollTop = 0;
   (o ? $("rTitle") : $("rAmount")).focus();
@@ -542,13 +545,19 @@ $("rSave").onclick = e => {
   } catch (x) { $("rMsg").textContent = x.message; return; }
   const rows = look2(change);
   if (!rows.length) { ruleSave(change); return; }
+  // Ended by today: there is nothing to start tomorrow.
+  const to = change.item.to_date;
+  if (to && to <= today()) {
+    ask2(change, rows, (to < today() ? "It ended " : "It ends ") + long(to) + ", so it has no dates after today. This changes only its past dates, and today's balance. To use it again, go Back and clear its To date.", "", rule ? "Change the past" : "Add the past dates");
+    return;
+  }
   ask2(change, rows, rule ? "This changes past dates too, so today's balance changes." : "This has dates in the past too, so today's balance changes.",
     rule ? "Keep the past, change it from tomorrow" : "Start it tomorrow", rule ? "Change the past too" : "Add the past dates too");
 };
 const sorted = o => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a < b ? -1 : 1));
 $("rDelete").onclick = () => {
-  const change = { do: "rule", kind: rule.kind, old: rule.item, item: null }, rows = look2(change);
-  ask2(change, rows, rows.length ? "Delete it? Its past dates go too, so today's balance changes." : "Delete it?", rows.length ? "Stop it after today, keep the past" : "", rows.length ? "Delete it and its past" : "Yes, delete it");
+  const change = { do: "rule", kind: rule.kind, old: rule.item, item: null }, rows = look2(change), over = rule.item.to_date && rule.item.to_date <= today();
+  ask2(change, rows, rows.length ? "Delete it? Its past dates go too, so today's balance changes." + (over ? " It has already ended, so you can also just leave it." : "") : "Delete it?", rows.length && !over ? "Stop it after today, keep the past" : "", rows.length ? "Delete it and its past" : "Yes, delete it");
 };
 $("rKeep").onclick = () => {
   const change = { ...asked, keep_past: true };
