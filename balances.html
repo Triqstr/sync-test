@@ -100,7 +100,7 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
   <div id="rows"></div>
   <footer>
     <div id="status" role="status"><span id="said"></span><button id="retry" hidden>Try again</button></div>
-    <nav><button id="tabB">Balances</button><button id="tabT">Transactions</button><button id="tabO">One-offs</button><button id="tabA">Agenda</button></nav>
+    <nav><button id="tabB">Balances</button><button id="tabT">Transactions</button><button id="tabA">Agenda</button></nav>
   </footer>
 </main>
 <dialog id="form" aria-labelledby="fTitle">
@@ -222,7 +222,7 @@ const MONTH = ["January", "February", "March", "April", "May", "June", "July", "
 // `text` is what the file held when it was last read or saved. `waiting` holds what
 // was done here and isn't in the file yet, in order.
 let handle = null, lost = false, busy = false, writable = false, shown = "", tab = "B", fresh = new Set();
-const waiting = [], top_ = { B: 0, T: 0, O: 0, A: 0 };
+const waiting = [], top_ = { B: 0, T: 0, A: 0 };
 let tried = null, triedCount = 0;
 const say = (t, bad) => { $("said").textContent = t; $("status").className = bad ? "bad" : ""; $("retry").hidden = !bad || !waiting.length; foot(); };
 const clock = () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -357,7 +357,7 @@ function draw() {
   for (const e of document.querySelectorAll(".forB")) e.hidden = tab !== "B";
   for (const e of document.querySelectorAll(".forT")) e.hidden = tab !== "T";
   $("find").hidden = tab === "B";
-  for (const t of "BTOA") if (t === tab) $("tab" + t).setAttribute("aria-current", "page"); else $("tab" + t).removeAttribute("aria-current");
+  for (const t of "BTA") if (t === tab) $("tab" + t).setAttribute("aria-current", "page"); else $("tab" + t).removeAttribute("aria-current");
   const notes = [];
   if (r.reminder) {
     const bar = el("div", "note bill", "Bill reminder: " + r.reminder), acts = el("div", "acts"), see = el("button", "", "Transactions"), no = el("button", "", "Dismiss");
@@ -370,7 +370,7 @@ function draw() {
   for (const w of r.warnings) notes.push(el("div", "note low", w));
   if (broken) notes.push(el("div", "note low", "The balances can't be worked out until this is fixed: " + broken));
   const out = document.createDocumentFragment();
-  if (tab === "B") balances(r, now, out); else if (tab === "T") transactions(req, id === "", out, notes); else if (tab === "O") oneOffs(req, id === "", out); else { agenda(req, id === "", out); others(req, out); }
+  if (tab === "B") balances(r, now, out); else if (tab === "T") transactions(req, id === "", out, notes); else { oneOffs(req, id === "", out); agenda(req, id === "", out); others(req, out); }
   $("notes").replaceChildren(...notes);
   $("rows").replaceChildren(out);
   if (focus) for (const e of $("rows").querySelectorAll("input")) if (e.dataset.key === focus) e.focus({ preventScroll: true });
@@ -411,8 +411,7 @@ function transactions(req, all, out, notes) {
 }
 function oneOffs(req, all, out) {
   const r = ask({ op: "oneoffs", ...req, search: $("find").value });
-  const add = el("button", "main", "+ Add a one-off"); add.id = "add"; add.onclick = () => form(null, r.anchor);
-  const bar = el("div", "note"); bar.append(add); out.append(bar);
+  if (!section(out, "One-offs", r.rows.length, "+ Add a one-off", "add", () => form(null, r.anchor))) return;
   const year = new Date().getFullYear();
   for (const o of r.rows) {
     const line = el("button", "o" + (o.cleared ? " done" : "")), when = el("div", "d");
@@ -912,7 +911,7 @@ $("hide").onchange = () => { view.hide = $("hide").checked; fresh.clear(); keep(
 $("range").onchange = () => { view.range = $("range").value; keep(); again(); };
 $("find").oninput = again;
 $("retry").onclick = save;
-for (const t of "BTOA") $("tab" + t).onclick = () => { if (t === tab) return; top_[tab] = scrollY; tab = t; again(); scrollTo(0, top_[t]); };
+for (const t of "BTA") $("tab" + t).onclick = () => { if (t === tab) return; top_[tab] = scrollY; tab = t; again(); scrollTo(0, top_[t]); };
 const size = n => { view.size = Math.max(12, Math.min(30, n)); document.documentElement.style.setProperty("--size", view.size + "px"); keep(); foot(); };
 $("small").onclick = () => size(view.size - 1); $("big").onclick = () => size(view.size + 1); size(view.size);
 setInterval(look, 5000);
